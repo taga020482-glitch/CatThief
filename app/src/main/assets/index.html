@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <style>
+    * { margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: transparent !important; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <script>
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let W = window.innerWidth, H = window.innerHeight;
+
+    function resize() {
+      W = window.innerWidth; H = window.innerHeight;
+      canvas.width = W * dpr; canvas.height = H * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // Мягкий звук "Мяу!" на Web Audio API
+    let audioCtx = null;
+    function playMeow(scared = false) {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        const now = audioCtx.currentTime;
+        if (scared) {
+          osc.frequency.setValueAtTime(620, now);
+          osc.frequency.exponentialRampToValueAtTime(980, now + 0.12);
+          osc.frequency.exponentialRampToValueAtTime(420, now + 0.28);
+        } else {
+          osc.frequency.setValueAtTime(480, now);
+          osc.frequency.exponentialRampToValueAtTime(690, now + 0.15);
+          osc.frequency.exponentialRampToValueAtTime(360, now + 0.38);
+        }
+        gain.gain.setValueAtTime(0.08, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.38);
+      } catch (e) {}
+    }
+
+    const cats = [
+      { fur: '#1c1b22', stripe: '#2d2b36', pad: '#ff758f', claw: '#ffffff' }, // Чёрный кот
+      { fur: '#e07a22', stripe: '#b5560c', pad: '#ffb3c1', claw: '#ffffff' }, // Рыжий кот
+      { fur: '#f2f2f5', stripe: '#d6d6de', pad: '#ff8fa3', claw: '#e0e0e0' }  // Белый кот
+    ];
+    let catIdx = 0;
+    window.nextCat = () => { catIdx = (catIdx + 1) % cats.length; };
+
+    let intervalSec = 10;
+    let gridCols = 4, gridRows = 6;
+    let stolenSlots = []; // Украденные слоты иконок
+    let timer = 3.0; // Первая вылазка через 3 секунды после запуска
+
+    window.setIntervalSec = (s) => { intervalSec = s; timer = Math.min(timer, s); };
+    window.setGrid = (c, r) => { gridCols = c; gridRows = r; stolenSlots = []; };
+    window.restoreAll = () => { stolenSlots = []; };
+
+    const paw = {
+      active: false,
+      phase: 'idle', // 'reach' -> 'grab' -> 'pull'
+      progress: 0,
+      startX: 0, startY: 0,
+      targetX: 0, targetY: 0,
+      curX: 0, curY: 0,
+      clawsOut: 0,
+      targetSlot: null,
+      grabbedVisual: null
+    };    function getSlotPos(col, row) {
+      const padX = 28;
+      const topY = 125;
+      const botY = H - 145;
+      const cellW = (W - padX * 2) / gridCols;
+      const cellH = (botY - topY) / gridRows;
+      return {
+        x: padX + cellW * (col + 0.5),
+        y: topY + cellH * (row + 0.5),
+        w: Math.min(58, cellW * 0.72),
+        h: Math.min(58, cellW * 0.72)
+      };
+    }
+
+    function startSteal() {
+      // Ищем свободный слот, который ещё не украден
+      const candidates = [];
+      for (let r = 0; r < gridRows; r++) {
+        for (let c = 0; c < gridCols; c++) {
+          if (!stolenSlots.some(s => s.col === c && s.row === r)) {
+            candidates.push({ col: c, row: r });
+          }
+        }
+      }
+      if (candidates.length === 0) {
+        stolenSlots = [];
+        return;
+      }
+
+      const pick = candidates[Math.floor(Math.random() * candidates.length)];
+      const pos = getSlotPos(pick.col, pick.row);
+      const fromLeft = pos.x < W * 0.5;
+
+      paw.active = true;
+      paw.phase = 'reach';
+      paw.progress = 0;
+      paw.startX = fromLeft ? -45 : W + 45;
+      paw.startY = pos.y + (Math.random() - 0.5) * 80;
+      paw.targetX = pos.x;
+      paw.targetY = pos.y;
+      paw.curX = paw.startX;
+      paw.curY = paw.startY;
+      paw.clawsOut = 0;
+      paw.targetSlot = { col: pick.col, row: pick.row, x: pos.x, y: pos.y, w: pos.w, h: pos.h };
+      paw.grabbedVisual = null;
+    }
+
+    window.onTap = (tx, ty) => {
+      if (tx <= 5 && ty <= 5) return;
+      // Если тапнули по лапе — испуганно убегает!
+      if (paw.active && Math.hypot(tx - paw.curX, ty - paw.curY) < 75) {
+        paw.phase = 'pull';
+        paw.progress = 0;
+        paw.startX = paw.curX;
+        paw.startY = paw.curY;
+        paw.targetX = paw.curX < W * 0.5 ? -50 : W + 50;
+        paw.grabbedVisual = null;
+        playMeow(true);
+      }
+    };
+
+    function drawCatPaw(x, y, angle, claws) {
+      const cat = cats[catIdx];
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle);
+
+      // Тень от лапы на экране
+      ctx.fillStyle = 'rgba(0,0,0,0.38)';
+      ctx.beginPath();
+      ctx.roundRect(-24, -4, 48, 420, 24);
+      ctx.fill();
+
+      // Пушистая рука-лапа (уходит за край экрана)
+      ctx.fillStyle = cat.fur;
+      ctx.beginPath();
+      ctx.roundRect(-24, -10, 48, 420, 24);
+      ctx.fill();
+
+      // Полоски на шерсти
+      ctx.fillStyle = cat.stripe;
+      ctx.fillRect(-20, 45, 14, 7);
+      ctx.fillRect(6, 70, 14, 7);
+      ctx.fillRect(-20, 95, 14, 7);
+
+      // Когти (выдвигаются при захвате)
+      if (claws > 0.05) {
+        ctx.fillStyle = cat.claw;
+        [-14, -5, 5, 14].forEach(ox => {
+          ctx.beginPath();
+          ctx.moveTo(ox - 2, -12);
+          ctx.lineTo(ox, -12 - claws * 12);
+          ctx.lineTo(ox + 2, -12);
+          ctx.closePath();
+          ctx.fill();
+        });
+      }
+
+      // Розовые подушечки лапки
+      ctx.fillStyle = cat.pad;
+      ctx.beginPath();
+      ctx.ellipse(0, 6, 11, 8, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      [-14, -5, 5, 14].forEach((ox, idx) => {
+        const oy = (idx === 1 || idx === 2) ? -7 : -4;
+        ctx.beginPath();
+        ctx.ellipse(ox, oy, 3.8, 4.8, 0, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      ctx.restore();
+    }
+
+    function drawStolenMask(s) {
+      // Маскируем украденную иконку аккуратной тёмной ячейкой со следом лапки
+      ctx.save();
+      ctx.fillStyle = 'rgba(12, 12, 18, 0.88)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(s.x - s.w * 0.5, s.y - s.h * 0.5, s.w, s.h, 15);
+      ctx.fill();
+      ctx.stroke();
+
+      // Маленький отпечаток кошачьей лапки внутри пустого места
+      ctx.fillStyle = 'rgba(255, 183, 3, 0.32)';
+      ctx.beginPath();
+      ctx.arc(s.x, s.y + 3, 5, 0, Math.PI * 2);
+      ctx.fill();
+      [-6, -2, 2, 6].forEach((ox, i) => {
+        ctx.beginPath();
+        ctx.arc(s.x + ox, s.y - (i === 1 || i === 2 ? 5 : 3), 2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.restore();
+    }
+
+    let lastTime = performance.now();
+    function loop(now) {
+      requestAnimationFrame(loop);
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      if (!paw.active) {
+        timer -= dt;
+        if (timer <= 0) {
+          timer = intervalSec;
+          startSteal();
+        }
+      } else {
+        if (paw.phase === 'reach') {
+          paw.progress = Math.min(1, paw.progress + dt * 1.15);
+          const ease = 1 - Math.pow(1 - paw.progress, 3);
+          paw.curX = paw.startX + (paw.targetX - paw.startX) * ease;
+          paw.curY = paw.startY + (paw.targetY - paw.startY) * ease;
+          if (paw.progress >= 1) {
+            paw.phase = 'grab';
+            paw.progress = 0;
+            playMeow(false);
+          }
+        } else if (paw.phase === 'grab') {
+          paw.progress = Math.min(1, paw.progress + dt * 3.2);
+          paw.clawsOut = Math.sin(paw.progress * Math.PI);
+          if (paw.progress >= 1) {
+            paw.phase = 'pull';
+            paw.progress = 0;
+            paw.clawsOut = 0.8;
+            // Фиксируем иконку как украденную и тащим её муляж за экран!
+            stolenSlots.push(paw.targetSlot);
+            paw.grabbedVisual = { w: paw.targetSlot.w, h: paw.targetSlot.h };
+            paw.startX = paw.curX;
+            paw.startY = paw.curY;
+            paw.targetX = paw.curX < W * 0.5 ? -60 : W + 60;
+          }
+        } else if (paw.phase === 'pull') {
+          paw.progress = Math.min(1, paw.progress + dt * 1.45);
+          const ease = paw.progress * paw.progress;
+          paw.curX = paw.startX + (paw.targetX - paw.startX) * ease;
+          paw.curY = paw.startY + (paw.targetY - paw.startY) * ease;
+          if (paw.progress >= 1) {
+            paw.active = false;
+            paw.grabbedVisual = null;
+          }
+        }
+      }
+
+      ctx.clearRect(0, 0, W, H);
+
+      // Рисуем все пустые места на месте украденных иконок
+      for (let s of stolenSlots) drawStolenMask(s);
+
+      // Если лапа сейчас тащит иконку — рисуем утаскиваемый значок прямо в когтях
+      if (paw.active && paw.grabbedVisual) {
+        ctx.save();
+        ctx.fillStyle = '#00f0ff';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(paw.curX - paw.grabbedVisual.w * 0.5, paw.curY - paw.grabbedVisual.h * 0.5, paw.grabbedVisual.w, paw.grabbedVisual.h, 15);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Рисуем саму пушистую лапу кота
+      if (paw.active) {
+        const edgeX = paw.curX < W * 0.5 ? -30 : W + 30;
+        const angle = Math.atan2(paw.curY - (paw.curY + 40), paw.curX - edgeX) + Math.PI * 0.5;
+        drawCatPaw(paw.curX, paw.curY, angle, paw.clawsOut);
+      }
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
